@@ -90,21 +90,48 @@ fn make_harness(label: &str, config_server_name: Option<&str>) -> Harness {
 }
 
 /// Zero-config harness: no config file, so `run` uses the platform state
-/// directory under a throwaway HOME.
+/// directory under a throwaway home. The expected database path must mirror
+/// `paths::state_dir` per platform -- Windows uses
+/// `%LOCALAPPDATA%\auditmcp`, macOS uses `~/Library/Application
+/// Support/auditmcp`, and other Unix uses `$XDG_STATE_HOME/auditmcp`.
+/// (`apply_configless_env` points the relevant variable at this temp dir.)
+/// A fixed `.local/state` layout is Linux-only and breaks the test on
+/// Windows and macOS, where the binary writes the database elsewhere.
 fn make_configless_harness(label: &str) -> Harness {
     let dir = TestDir::new(label);
+    #[cfg(target_os = "windows")]
+    let db = dir.0.join("auditmcp").join("audit.db");
+    #[cfg(target_os = "macos")]
     let db = dir
         .0
-        .join(".local")
-        .join("state")
+        .join("Library")
+        .join("Application Support")
         .join("auditmcp")
         .join("audit.db");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let db = dir.0.join("auditmcp").join("audit.db");
     Harness {
         config: None,
         db,
         home: Some(dir.0.clone()),
         _dir: dir,
     }
+}
+
+/// Point the platform's state directory at the throwaway home, mirroring
+/// `paths::state_dir`: Windows reads `%LOCALAPPDATA%`, macOS reads `$HOME`,
+/// other Unix reads `$XDG_STATE_HOME`. Shared by the proxy spawn and the
+/// `verify` invocation so both resolve the same default database.
+fn apply_configless_env(command: &mut Command, home: &Path) {
+    #[cfg(target_os = "windows")]
+    command.env("LOCALAPPDATA", home);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        command.env("HOME", home);
+        command.env("XDG_STATE_HOME", home);
+    }
+    #[cfg(target_os = "macos")]
+    command.env("HOME", home);
 }
 
 fn spawn_proxy(
@@ -125,8 +152,7 @@ fn spawn_proxy(
         command.arg("--config").arg(config);
     } else if let Some(home) = &harness.home {
         // Keep the default state paths inside the test directory.
-        command.env("HOME", home);
-        command.env_remove("XDG_STATE_HOME");
+        apply_configless_env(&mut command, home);
     }
     command
         .arg("--")
@@ -277,8 +303,7 @@ async fn assert_verify(harness: &Harness) {
     if let Some(config) = &harness.config {
         command.arg("--config").arg(config);
     } else if let Some(home) = &harness.home {
-        command.env("HOME", home);
-        command.env_remove("XDG_STATE_HOME");
+        apply_configless_env(&mut command, home);
     }
     let output = command.output().await.unwrap();
     assert!(
