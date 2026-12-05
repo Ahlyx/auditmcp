@@ -363,12 +363,27 @@ impl Config {
         ))
     }
 
-    /// The name logged into stdio rows: the config's explicit
-    /// `[target].server_name` if set, else the executable/program basename.
-    /// Path separators are normalized on every platform; basename case is
-    /// normalized only on Windows, where executable identity is
-    /// case-insensitive.
-    pub fn server_name_for(&self, program: &str) -> String {
+    /// The name logged into stdio rows, in precedence order:
+    ///
+    /// 1. An explicit `--server-name` on the `run` command line, when
+    ///    given. This is the escape hatch for servers that launch through
+    ///    a shared interpreter or package manager (`uv`, `python`, `npx`,
+    ///    `docker`, ...), where the program basename names the launcher
+    ///    rather than the server and several distinct servers would
+    ///    otherwise share one identity.
+    /// 2. The config's explicit `[target].server_name`, when set.
+    /// 3. The executable/program basename. Path separators are normalized
+    ///    on every platform; basename case is normalized only on Windows,
+    ///    where executable identity is case-insensitive.
+    ///
+    /// The explicit names (CLI and config) are stored verbatim -- no
+    /// trimming, no case folding -- exactly as the user wrote them. Only
+    /// the basename fallback is normalized, because it is derived, not
+    /// chosen.
+    pub fn server_name_for(&self, cli_server_name: Option<&str>, program: &str) -> String {
+        if let Some(name) = cli_server_name {
+            return name.to_string();
+        }
         self.target.server_name.clone().unwrap_or_else(|| {
             let basename = program
                 .rsplit(['/', '\\'])
@@ -451,16 +466,16 @@ db_path = "./test.db"
     fn config_without_server_name_falls_back_to_program_name() {
         let config: Config = toml::from_str(MINIMAL_TOML).unwrap();
         assert_eq!(config.target.server_name, None);
-        assert_eq!(config.server_name_for("python"), "python");
+        assert_eq!(config.server_name_for(None, "python"), "python");
     }
 
     #[cfg(windows)]
     #[test]
     fn windows_path_spellings_and_bare_executable_share_a_logical_name() {
         let config: Config = toml::from_str(MINIMAL_TOML).unwrap();
-        let backslash = config.server_name_for(r"C:\Users\Alice\Tools\Ghidra-MCP.EXE");
-        let forwardslash = config.server_name_for("c:/users/alice/tools/ghidra-mcp.exe");
-        let basename = config.server_name_for("ghidra-mcp.exe");
+        let backslash = config.server_name_for(None, r"C:\Users\Alice\Tools\Ghidra-MCP.EXE");
+        let forwardslash = config.server_name_for(None, "c:/users/alice/tools/ghidra-mcp.exe");
+        let basename = config.server_name_for(None, "ghidra-mcp.exe");
         assert_eq!(backslash, "ghidra-mcp.exe");
         assert_eq!(backslash, forwardslash);
         assert_eq!(backslash, basename);
@@ -470,8 +485,8 @@ db_path = "./test.db"
     #[test]
     fn case_sensitive_platforms_preserve_executable_basename_case() {
         let config: Config = toml::from_str(MINIMAL_TOML).unwrap();
-        let upper = config.server_name_for("/usr/local/bin/Ghidra-MCP");
-        let lower = config.server_name_for("/usr/local/bin/ghidra-mcp");
+        let upper = config.server_name_for(None, "/usr/local/bin/Ghidra-MCP");
+        let lower = config.server_name_for(None, "/usr/local/bin/ghidra-mcp");
         assert_eq!(upper, "Ghidra-MCP");
         assert_eq!(lower, "ghidra-mcp");
         assert_ne!(upper, lower);
@@ -482,8 +497,8 @@ db_path = "./test.db"
         let config: Config = toml::from_str(MINIMAL_TOML).unwrap();
         // `run` computes identity before `maybe_wrap_windows_shim` turns
         // this target into `cmd /c <npx.cmd> ...` on Windows.
-        assert_eq!(config.server_name_for("npx"), "npx");
-        assert_ne!(config.server_name_for("cmd"), "npx");
+        assert_eq!(config.server_name_for(None, "npx"), "npx");
+        assert_ne!(config.server_name_for(None, "cmd"), "npx");
     }
 
     fn servers_toml(body: &str) -> Result<Config, String> {
@@ -716,8 +731,68 @@ db_path = "./test.db"
 "#;
         let config: Config = toml::from_str(raw).unwrap();
         assert_eq!(
-            config.server_name_for(r"C:\path\python.EXE"),
+            config.server_name_for(None, r"C:\path\python.EXE"),
             "Vault_Reader"
+        );
+    }
+
+    /// The `run --server-name` flag is the top of the precedence order: it
+    /// beats both the config name and the program basename. This is the
+    /// Blender case -- `uv run blender-mcp` would otherwise log every row
+    /// under the launcher's name, `uv`.
+    #[test]
+    fn cli_server_name_beats_config_server_name_and_basename() {
+        let raw = r#"
+[target]
+command = ["uv", "run", "blender-mcp"]
+server_name = "from-config"
+
+[logging]
+db_path = "./test.db"
+"#;
+        let config: Config = toml::from_str(raw).unwrap();
+        assert_eq!(
+            config.server_name_for(Some("blender-mcp"), "uv"),
+            "blender-mcp"
+        );
+    }
+
+    #[test]
+    fn cli_server_name_beats_program_basename_without_config_name() {
+        let config: Config = toml::from_str(MINIMAL_TOML).unwrap();
+        assert_eq!(
+            config.server_name_for(Some("blender-mcp"), "uv"),
+            "blender-mcp"
+        );
+    }
+
+    /// The config name still wins over the basename when no CLI flag is
+    /// given -- the flag adds a layer on top, it does not replace the
+    /// existing config behavior.
+    #[test]
+    fn config_server_name_still_beats_basename_without_cli_flag() {
+        let raw = r#"
+[target]
+command = ["uv", "run", "blender-mcp"]
+server_name = "from-config"
+
+[logging]
+db_path = "./test.db"
+"#;
+        let config: Config = toml::from_str(raw).unwrap();
+        assert_eq!(config.server_name_for(None, "uv"), "from-config");
+    }
+
+    /// An explicit name is stored verbatim -- no trimming, no case
+    /// folding -- exactly as the user wrote it, whether it came from the
+    /// CLI or the config. Only the derived basename fallback is
+    /// normalized (on Windows).
+    #[test]
+    fn explicit_cli_name_is_stored_verbatim() {
+        let config: Config = toml::from_str(MINIMAL_TOML).unwrap();
+        assert_eq!(
+            config.server_name_for(Some("Blender_MCP"), "uv"),
+            "Blender_MCP"
         );
     }
 }

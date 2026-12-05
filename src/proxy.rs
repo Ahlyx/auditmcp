@@ -59,7 +59,11 @@ struct PumpContext {
     allowlist: Arc<HashSet<String>>,
 }
 
-pub async fn run(config_path: &Path, target: Vec<String>) -> anyhow::Result<()> {
+pub async fn run(
+    config_path: &Path,
+    cli_server_name: Option<String>,
+    target: Vec<String>,
+) -> anyhow::Result<()> {
     // Windows: holds the console-close/shutdown teardown grace open while
     // the drain below runs, instead of racing a forced kill. No-op on Unix.
     shutdown::install_blocking_close_handler();
@@ -71,7 +75,14 @@ pub async fn run(config_path: &Path, target: Vec<String>) -> anyhow::Result<()> 
         .expect("resolve_target rejects an empty command");
     // Derive identity before Windows `.cmd` wrapping changes argv[0] to
     // `cmd`; the explicit configured name remains authoritative.
-    let server_name = config.server_name_for(original_program);
+    // Precedence: `--server-name` on the command line, then
+    // `[target].server_name` from the config, then the target
+    // executable's basename. The one resolved name is used for every row
+    // this process writes -- tool calls, `__session_start`, heartbeats,
+    // and `__session_end` -- so a later recovery scan reads the same
+    // identity back out of the stored `__session_start` row when it
+    // appends `__session_abandoned` (see `recovery::session_state`).
+    let server_name = config.server_name_for(cli_server_name.as_deref(), original_program);
     // Windows: the majority of real MCP servers launch through `.cmd`
     // shims (`npx`, `npm`, `uvx`), which `CreateProcess` will not resolve
     // or execute directly -- only `.exe` (or extensionless names that
@@ -945,7 +956,7 @@ mod tests {
         let config = Config::load(Path::new("")).unwrap();
         for shim in ["npx.cmd", "npm.cmd"] {
             let original = vec![shim.to_string(), "-y".to_string(), "some-mcp".to_string()];
-            let server_name = config.server_name_for(&original[0]);
+            let server_name = config.server_name_for(None, &original[0]);
             let wrapped = maybe_wrap_windows_shim(original);
             assert_eq!(wrapped[0], "cmd");
             assert_eq!(server_name, shim);

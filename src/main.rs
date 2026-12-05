@@ -56,12 +56,35 @@ impl ConfigArg {
     }
 }
 
+/// Rejects an empty or whitespace-only `--server-name` at parse time,
+/// before any process, writer, or timer starts -- the same rule
+/// `[target].server_name` gets in config validation. The value is kept
+/// verbatim otherwise, like the config value: no trimming, no case
+/// folding, so the name in the log is exactly the name the user wrote.
+fn parse_server_name(value: &str) -> Result<String, String> {
+    if value.trim().is_empty() {
+        Err("server name cannot be empty".to_string())
+    } else {
+        Ok(value.to_string())
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Transparently proxy a stdio MCP server, logging every tool call
     Run {
         #[command(flatten)]
         config_args: ConfigArg,
+        /// Explicit server identity recorded in every row's `server_name`
+        /// column. Takes precedence over `[target].server_name` in the
+        /// config; without either, the target executable's basename is
+        /// used. Set it when several servers launch through the same
+        /// interpreter or package manager (`uv`, `python`, `npx`, ...),
+        /// where the basename would name the launcher rather than the
+        /// server and distinct servers would share one identity. Empty or
+        /// whitespace-only names are rejected.
+        #[arg(long, value_name = "NAME", value_parser = parse_server_name)]
+        server_name: Option<String>,
         /// Command to launch the target MCP server, e.g. -- python
         /// server.py. Optional: if omitted, `[target].command` from the
         /// config file is used instead.
@@ -259,8 +282,9 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::Run {
             config_args,
+            server_name,
             target,
-        } => proxy::run(config_args.path(), target).await,
+        } => proxy::run(config_args.path(), server_name, target).await,
         Command::Serve { config_args } => http::serve(config_args.path()).await,
         Command::Query {
             config_args,

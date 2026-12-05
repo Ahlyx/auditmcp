@@ -544,15 +544,27 @@ row came from.
 Sharing one DB is not just a convenience: cross-server activity is the point.
 An exfiltration chain that reads sensitive data via one server and sends it
 out via another is only visible to `query` when both servers' rows land in
-the same log. Rows are told apart by the `server_name` column — set
-`[target].server_name` in each config when the target executable is shared
-across servers. The default is the original target's normalized basename
+the same log. Rows are told apart by the `server_name` column. When the
+target executable is shared across servers — most MCP servers launch via
+the same interpreter or package manager (`uv`, `python`, `npx`, `node`,
+`docker`) — set the identity explicitly, or distinct servers' rows become
+indistinguishable. Two ways, in precedence order:
+
+1. `auditmcp run --server-name blender-mcp -- uv --directory ... run blender-mcp`
+   — the command-line override, no config file needed. This is the zero-config
+   way to name a server launched through a shared launcher.
+2. `[target].server_name = "blender-mcp"` in the config file — the same
+   identity, for setups that already use per-server configs.
+
+Without either, the default is the original target's normalized basename
 (for example, `bridge-mcp-ghidra.exe`); equivalent slash spellings share an
 identity, and a Windows `cmd` shim wrapper does not become the server name.
-The full user path is not stored as the default identity. This changes only
-`server_name` on future rows; old rows are not rewritten and no DB schema
-migration is needed, so queries can show old raw-path names alongside new
-normalized basenames after upgrading.
+The full user path is not stored as the default identity. The explicit names
+are stored verbatim. Changing the identity only affects future rows — old
+rows are not rewritten and no DB schema migration is needed, so queries can
+show old raw-path names alongside new normalized basenames after upgrading.
+`serve` needs no equivalent flag: each `[[server]]` already requires its own
+explicit, unique `name`.
 
 Per-server DB isolation still works if you want independent audit trails:
 give each config its own `db_path` and each file carries its own complete
