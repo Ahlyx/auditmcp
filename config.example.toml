@@ -36,6 +36,12 @@ command = ["python", "test-fixtures/fake_server.py"]
 # db_path: most MCP servers launch via the same interpreter (`npx`,
 # `python`, `node`, ...), so the default would make different servers'
 # rows indistinguishable.
+#
+# A `run --server-name <name>` command-line flag overrides this value when
+# given, so a server launched through a shared launcher (`uv`, `python`,
+# `npx`, ...) can be named without a dedicated config file at all:
+#   auditmcp run --server-name blender-mcp -- uv --directory ... run blender-mcp
+# Precedence: --server-name, then this setting, then the program basename.
 server_name = "fake_server"
 
 # HTTP MCP servers, for `auditmcp serve`. One entry per upstream; each gets
